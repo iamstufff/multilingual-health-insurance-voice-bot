@@ -1,13 +1,4 @@
-"""Local Whisper speech-to-text as a Pipecat service, with language auto-detection.
-
-We subclass SegmentedSTTService so Pipecat hands us one complete utterance of audio
-(gated by VAD). We run faster-whisper with language=None so it identifies the spoken
-language itself — this is what powers automatic language detection (requirement #3).
-The most recent detected language is exposed via `.detected_language` so the dialog
-processor and the TTS voice can follow the caller across languages.
-
-Targets pipecat-ai==0.0.53 (see requirements.txt). Runs on GPU when WHISPER_DEVICE=cuda.
-"""
+"""Whisper STT service with language auto-detection."""
 
 import audioop
 
@@ -36,8 +27,7 @@ class WhisperSTT(SegmentedSTTService):
         self.detected_language = config.DEFAULT_LANGUAGE
 
     async def run_stt(self, audio: bytes):
-        # `audio` is PCM s16le mono at the service sample rate; resample to 16 kHz.
-        in_rate = self.sample_rate or 8000
+        in_rate = getattr(self, "sample_rate", None) or getattr(self, "_sample_rate", None) or 16000
         if in_rate != _WHISPER_SR:
             audio, _ = audioop.ratecv(audio, 2, 1, in_rate, _WHISPER_SR, None)
         samples = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0

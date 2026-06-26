@@ -1,22 +1,14 @@
-"""Conversation engine (the rule-based 'brain').
+"""Transport-independent conversation engine."""
 
-Pure and transport-agnostic: it operates only on a Session plus the user's text and
-detected language, returning the bot's reply. The same engine therefore powers the
-CLI simulator, the Pipecat voice pipeline, and the Twilio <Gather>/<Say> fallback.
-
-LLM-ready by design: both entry points are exposed through the `Brain` protocol
-below. To add the optional Gemini layer later, implement a `GeminiBrain` with the
-same two methods (begin/respond) that uses the LLM for NLU + off-script questions
-and still calls core.recommend.recommend() for the final, deterministic decision.
-"""
-
+import logging
 from typing import Protocol, Tuple
 
 from . import i18n, parsing, recommend
 from . import session as session_mod
 from .session import Session
 
-# Conversation states, in order.
+logger = logging.getLogger(__name__)
+
 STATES = ["START", "ASK_NAME", "ASK_AGE", "ASK_FAMILY", "ASK_CONDITIONS", "ASK_BUDGET", "DONE"]
 
 
@@ -35,7 +27,6 @@ class RuleBrain:
         return text
 
     def respond(self, session: Session, user_text: str, lang: str) -> Tuple[str, bool]:
-        # Switch language automatically based on what the caller just said.
         if lang:
             session.current_lang = lang
             session_mod.note_language(session, lang)
@@ -46,7 +37,6 @@ class RuleBrain:
         session_mod.add_turn(session, "bot", reply, L)
         return reply, done
 
-    # --- internal state transitions ---------------------------------------
     def _advance(self, session: Session, text: str, L: str) -> Tuple[str, bool]:
         state = session.state
 
@@ -88,25 +78,20 @@ class RuleBrain:
             reply = i18n.render_recommendation(L, rec) + " " + i18n.t(L, "closing")
             return reply, True
 
-        # DONE or unknown — close gracefully.
         return i18n.t(L, "closing"), True
 
 
 def get_brain() -> Brain:
-    """Select the brain: Gemini when a key is configured (and not disabled),
-    otherwise the deterministic rule engine. Falls back to RuleBrain if the
-    Gemini SDK/key is unavailable, so the bot always works."""
     from .. import config
     if config.GEMINI_API_KEY and config.BRAIN.lower() != "rule":
         try:
             from .gemini_brain import GeminiBrain
             return GeminiBrain()
-        except Exception as e:  # missing package, bad key, etc.
-            print(f"[dialog] Gemini brain unavailable ({e}); using rule-based brain.")
+        except Exception as e:
+            logger.warning("Gemini brain unavailable; using rule brain: %s", e)
     return RuleBrain()
 
 
-# Lazily-instantiated shared brain.
 _brain: Brain | None = None
 
 

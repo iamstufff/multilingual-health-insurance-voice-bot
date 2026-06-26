@@ -1,12 +1,4 @@
-"""Pipecat FrameProcessor that runs our brain (Gemini, or rule-based fallback).
-
-It sits between the STT and TTS services:
-  - On StartFrame it greets the caller.
-  - On each TranscriptionFrame it runs dialog.respond() with the language detected by
-    Whisper, then pushes the bot's reply downstream as a TextFrame for the TTS to speak.
-  - When the conversation is complete it finalizes the session (transcript +
-    recommendation) and ends the pipeline.
-"""
+"""Pipecat processor that bridges STT frames to the dialog engine."""
 
 from pipecat.frames.frames import (
     EndFrame,
@@ -26,13 +18,12 @@ class DialogProcessor(FrameProcessor):
     def __init__(self, session: Session, lang_getter):
         super().__init__()
         self._session = session
-        self._lang_getter = lang_getter  # () -> last language detected by the STT
+        self._lang_getter = lang_getter
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
 
         if isinstance(frame, StartFrame):
-            # Let the pipeline start, then greet.
             await self.push_frame(frame, direction)
             greeting = dialog.begin(self._session)
             await self.push_frame(TextFrame(greeting))
@@ -47,5 +38,4 @@ class DialogProcessor(FrameProcessor):
                 await self.push_frame(EndFrame())
             return
 
-        # Pass everything else through.
         await self.push_frame(frame, direction)

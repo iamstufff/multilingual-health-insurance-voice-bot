@@ -11,7 +11,8 @@ google-generativeai==0.8.3
 # --- Pipecat voice pipeline (telephony) ---
 # Pinned to a known-good line; the voice modules target this API.
 pipecat-ai[silero]==0.0.53
+openai==1.59.6          # not used directly, but pipecat 0.0.53 hard-imports it
 faster-whisper==1.1.0
-edge-tts==7.0.0
-pydub==0.25.1          # MP3 -> PCM decode for edge-tts (needs ffmpeg on host)
+edge-tts>=7.2.8        # 7.0.0 hits a 403 from MS endpoint; keep recent. If 403 returns, upgrade.
+av==17.1.0             # MP3 -> PCM decode for edge-tts (bundles ffmpeg; no system ffmpeg needed)
 numpy==1.26.4

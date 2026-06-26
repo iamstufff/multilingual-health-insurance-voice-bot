@@ -1,14 +1,4 @@
-"""Twilio <Gather>/<Say> webhook — the lightweight, dependency-free telephony path.
-
-This is the most reliable way to take a real phone call: it needs only fastapi +
-twilio (no Whisper/CUDA/ffmpeg). It reuses the exact same rule-based brain as the
-simulator and the Pipecat pipeline, and does automatic language detection +
-switching from each transcript (Twilio recognizes speech; we detect the language
-from the returned text and switch every subsequent <Say>/<Gather>).
-
-Run:  uvicorn app.fallback:app --host 0.0.0.0 --port 8080
-Point your Twilio number's Voice webhook at  POST https://<ngrok>/voice
-"""
+"""Optional Twilio Gather/Say fallback server."""
 
 from fastapi import FastAPI, Request, Response
 from twilio.twiml.voice_response import VoiceResponse, Gather
@@ -20,7 +10,6 @@ from .core.session import Session
 
 app = FastAPI(title="SecureHealth Voice Bot (Twilio Gather/Say)")
 
-# In-memory session store keyed by Twilio CallSid.
 SESSIONS: dict[str, Session] = {}
 
 
@@ -34,7 +23,6 @@ def _xml(resp: VoiceResponse) -> Response:
 
 
 def _gather_with(resp: VoiceResponse, text: str, lang: str):
-    """Speak `text` in `lang` and then listen for the caller's reply."""
     voice, code = _voice(lang)
     gather = Gather(
         input="speech",
@@ -50,7 +38,6 @@ def _gather_with(resp: VoiceResponse, text: str, lang: str):
 
 @app.post("/voice")
 async def voice(request: Request):
-    """Inbound call entry point: greet + first question, then listen."""
     form = await request.form()
     call_sid = form.get("CallSid", "web-test")
 
@@ -66,21 +53,18 @@ async def voice(request: Request):
 
 @app.post("/handle")
 async def handle(request: Request):
-    """Process one caller utterance and respond in the detected language."""
     form = await request.form()
     call_sid = form.get("CallSid", "web-test")
     speech = (form.get("SpeechResult") or "").strip()
 
     sess = SESSIONS.get(call_sid)
     if sess is None:
-        # Lost session (e.g. server restarted) — restart politely.
         sess = Session(session_id=call_sid, current_lang=DEFAULT_LANGUAGE)
         dialog.begin(sess)
         SESSIONS[call_sid] = sess
 
     resp = VoiceResponse()
 
-    # No speech captured: re-prompt in the current language without advancing.
     if not speech:
         reprompt = i18n.t(sess.current_lang, "reprompt")
         _gather_with(resp, reprompt, sess.current_lang)

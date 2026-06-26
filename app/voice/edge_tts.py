@@ -1,29 +1,34 @@
-"""edge-tts text-to-speech as a Pipecat service (free, no API key).
-
-Picks the neural voice for the session's current language, synthesizes the reply,
-decodes the MP3 to 8 kHz mono PCM (Twilio's format), and streams it back as small
-audio frames. Requires ffmpeg on the host (used by pydub for MP3 decoding).
-
-Targets pipecat-ai==0.0.53.
-"""
+"""edge-tts service for Twilio Media Streams audio."""
 
 import io
 
+import av
 import edge_tts
-from pydub import AudioSegment
 
 from pipecat.frames.frames import TTSAudioRawFrame, TTSStartedFrame, TTSStoppedFrame
 from pipecat.services.ai_services import TTSService
 
 from .. import config
 
-_TWILIO_SR = 8000  # Twilio Media Streams use 8 kHz
+_TWILIO_SR = 8000
+
+
+def _mp3_to_pcm(mp3_bytes: bytes, target_sr: int) -> bytes:
+    container = av.open(io.BytesIO(mp3_bytes))
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=target_sr)
+    out = bytearray()
+    for frame in container.decode(audio=0):
+        for rframe in resampler.resample(frame):
+            out += rframe.to_ndarray().tobytes()
+    for rframe in resampler.resample(None):
+        out += rframe.to_ndarray().tobytes()
+    container.close()
+    return bytes(out)
 
 
 class EdgeTTS(TTSService):
     def __init__(self, session_getter, **kwargs):
         super().__init__(sample_rate=_TWILIO_SR, **kwargs)
-        # session_getter() -> Session, so we can read the live current language.
         self._session_getter = session_getter
 
     def _voice(self) -> str:
@@ -36,22 +41,14 @@ class EdgeTTS(TTSService):
             return
         yield TTSStartedFrame()
 
-        # edge-tts streams MP3 chunks; collect then decode to PCM.
         mp3 = b""
         communicate = edge_tts.Communicate(text, self._voice())
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 mp3 += chunk["data"]
 
-        seg = (
-            AudioSegment.from_file(io.BytesIO(mp3), format="mp3")
-            .set_channels(1)
-            .set_frame_rate(_TWILIO_SR)
-            .set_sample_width(2)
-        )
-        pcm = seg.raw_data
+        pcm = _mp3_to_pcm(mp3, _TWILIO_SR)
 
-        # Emit ~20 ms frames.
         frame_bytes = int(_TWILIO_SR * 0.02) * 2
         for i in range(0, len(pcm), frame_bytes):
             yield TTSAudioRawFrame(pcm[i:i + frame_bytes], _TWILIO_SR, 1)

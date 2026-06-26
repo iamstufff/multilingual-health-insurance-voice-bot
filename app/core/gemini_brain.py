@@ -1,18 +1,14 @@
-"""Gemini-powered conversational brain (the AI 'inference' layer).
-
-Implements the same Brain interface as RuleBrain (begin/respond), so it drops
-straight into the existing dialog/voice/simulator stack. Gemini handles natural-
-language understanding and replies in the caller's own language (auto-detecting and
-switching), while the policy figures stay fixed and deterministic: we only let the
-model choose a plan_key, then look up the real cover/premium from core.policies.
-"""
+"""Gemini-backed dialog engine."""
 
 import json
+import logging
 
 from . import i18n, policies
 from . import session as session_mod
 from .session import Session
 from .. import config
+
+logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """You are 'Asha', a warm, concise voice assistant for SecureHealth, an Indian health-insurance company. You are on a phone call, so keep every reply to 1-2 short, natural sentences.
 
@@ -51,9 +47,24 @@ _REASON_FOR_PLAN = {
 }
 
 
+def _sync_rule_state(session: Session, done: bool) -> None:
+    if done:
+        session.state = "DONE"
+    elif "name" not in session.details:
+        session.state = "ASK_NAME"
+    elif "age" not in session.details:
+        session.state = "ASK_AGE"
+    elif "family_size" not in session.details:
+        session.state = "ASK_FAMILY"
+    elif "conditions" not in session.details:
+        session.state = "ASK_CONDITIONS"
+    else:
+        session.state = "ASK_BUDGET"
+
+
 class GeminiBrain:
     def __init__(self):
-        import google.generativeai as genai  # imported lazily
+        import google.generativeai as genai
 
         genai.configure(api_key=config.GEMINI_API_KEY)
         self._model = genai.GenerativeModel(
@@ -63,37 +74,36 @@ class GeminiBrain:
         )
 
     def begin(self, session: Session) -> str:
-        # Fixed greeting (saves an API round-trip); Gemini takes over from here.
         text = i18n.t(session.current_lang, "greeting") + " " + i18n.t(session.current_lang, "ask_name")
-        session.state = "IN_PROGRESS"
+        session.state = "ASK_NAME"
         session.llm_history.append({"role": "model", "parts": [text]})
         session_mod.add_turn(session, "bot", text, session.current_lang)
         return text
 
     def respond(self, session: Session, user_text: str, lang: str):
         session.llm_history.append({"role": "user", "parts": [user_text]})
-        session_mod.add_turn(session, "user", user_text, lang or session.current_lang)
 
         try:
             resp = self._model.generate_content(session.llm_history)
             data = json.loads(resp.text)
         except Exception as e:
-            # Hard failure (network/quota/parse) — degrade gracefully.
-            reply = i18n.t(session.current_lang, "reprompt")
-            session_mod.add_turn(session, "bot", reply, session.current_lang)
+            from .dialog import RuleBrain
+
+            reply, done = RuleBrain().respond(session, user_text, lang or session.current_lang)
             session.llm_history.append({"role": "model", "parts": [reply]})
-            print(f"[gemini_brain] error: {e}")
-            return reply, False
+            logger.warning("Gemini response failed; using rule brain: %s", e)
+            return reply, done
 
         reply = data.get("reply", "").strip() or i18n.t(session.current_lang, "reprompt")
         detected = data.get("language") or lang or session.current_lang
         if detected in i18n.SUPPORTED:
             session.current_lang = detected
             session_mod.note_language(session, detected)
+        session_mod.add_turn(session, "user", user_text, lang or session.current_lang)
 
         details = data.get("details") or {}
         for k in ("name", "age", "family_size", "conditions", "budget"):
-            if k in details and details[k] not in (None, "", []):
+            if k in details and details[k] not in (None, ""):
                 session.details[k] = details[k]
 
         plan_key = data.get("plan_key")
@@ -107,8 +117,7 @@ class GeminiBrain:
             }
 
         done = bool(data.get("done"))
-        if done:
-            session.state = "DONE"
+        _sync_rule_state(session, done)
 
         session.llm_history.append({"role": "model", "parts": [reply]})
         session_mod.add_turn(session, "bot", reply, session.current_lang)

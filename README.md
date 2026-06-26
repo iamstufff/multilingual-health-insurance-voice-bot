@@ -1,153 +1,158 @@
-# SecureHealth — Multilingual Health-Insurance Voice Bot
+# SecureHealth Multilingual Voice Bot
 
-A phone-based voice assistant for a **health-insurance** company. A caller dials a Twilio
-number; the bot greets them, **automatically detects their language** (English, Hindi,
-Marathi, Tamil, Kannada), collects their details, asks the relevant questions, recommends
-the best policy, and **explains why** — all in the caller's own language, switching
-automatically if they change language mid-call. Every call is saved as a transcript plus the
-final recommendation.
+Phone-based health-insurance voice agent built in Python. The bot answers an inbound
+Twilio call, detects the caller's language, collects health-insurance details,
+recommends a policy, explains the recommendation, and saves the transcript plus final
+recommendation.
 
-Built with **Pipecat** (voice orchestration) + **Twilio Media Streams** (telephony) +
-**local Whisper** (speech-to-text with language auto-detection) + **edge-tts** (text-to-speech)
-+ a **Google Gemini** brain (with a deterministic rule-based fallback).
+Supported languages: English, Hindi, Marathi, Tamil, Kannada.
 
----
+## Requirement Coverage
 
-## How it maps to the requirements
-
-| Requirement | How it's met |
-|---|---|
-| 1. Pipecat / LiveKit / direct SDK | **Pipecat** pipeline over Twilio Media Streams (`app/voice/`, `app/main.py`) |
-| 2. Twilio incoming-call routing | `POST /voice` returns TwiML `<Connect><Stream>` to the bot's WebSocket |
-| 3. Automatic language detection + switching | **Whisper** detects the spoken language from audio every turn; the brain replies and the TTS voice both follow it — the caller never asks to switch |
-| 4. Session output (transcript + recommendation) | `sessions/<id>_<ts>.json` + readable `.txt` written at call end (`app/core/session.py`) |
-| Health flow (collect → ask → recommend → explain) | `app/core/dialog.py`, `app/core/recommend.py`, `app/core/i18n.py` |
-| Containerizable | `Dockerfile`, `docker-compose.yml` |
-
-**Insurance type chosen: Health.** Four policies: Essential Individual, Family Floater,
-Comprehensive, Senior Citizen (`app/core/policies.py`).
-
----
+| Requirement | Implementation |
+| --- | --- |
+| Voice orchestration | Pipecat pipeline over Twilio Media Streams |
+| Incoming call routing | `POST /voice` returns TwiML with `<Connect><Stream>` |
+| Language detection and switching | Whisper auto-detects spoken language per utterance; fallback text detector is used by simulator and fallback paths |
+| Complete health flow | Name, age, family size, conditions, budget, recommendation, explanation |
+| Session output | JSON and text transcripts in `sessions/` |
+| Containerizable | `Dockerfile` and `docker-compose.yml` |
 
 ## Architecture
 
-```
-Caller ─ Twilio PSTN ─ POST /voice ─► TwiML <Connect><Stream wss://…/ws>
-                                         │   (8 kHz μ-law audio over WebSocket)
-                                         ▼   Pipecat pipeline (app/voice/pipeline.py)
-                                         ├─ TwilioFrameSerializer + Silero VAD
-                                         ├─ WhisperSTT      → text + detected language
-                                         ├─ DialogProcessor → Gemini brain (rule fallback)
-                                         └─ EdgeTTS         → speech in the caller's language
-                                         ▼
-                              sessions/<id>.json + .txt  (transcript + recommendation)
+```text
+Caller -> Twilio Voice -> /voice -> wss://<public-host>/ws
+                                 -> Pipecat transport
+                                 -> Whisper STT
+                                 -> Gemini or rule-based dialog engine
+                                 -> edge-tts
+                                 -> Twilio audio stream
 ```
 
-The **brain** (`app/core/`) is transport-agnostic, so the *same* conversation logic powers the
-phone pipeline and the offline CLI **simulator**.
+The dialog logic in `app/core/` is transport-independent. It is reused by the
+phone pipeline and the offline simulator.
 
-### The brain: Gemini, with a rule-based fallback
-- **`BRAIN=gemini`** (default): Google Gemini runs the conversation — understands free-form
-  answers in any of the 5 languages and replies naturally. Policy figures are **not** left to
-  the model: it only picks a plan, and the exact cover/premium come from `policies.py`, so
-  recommendations can never be hallucinated.
-- **`BRAIN=rule`** (or no Gemini key): a deterministic state machine asks the questions and
-  scores the policy. No API key required. Used automatically if the Gemini key/SDK is missing.
+Gemini is optional. When `GEMINI_API_KEY` is set and `BRAIN=gemini`, Gemini handles
+natural-language understanding. Policy coverage and premium values still come from
+`app/core/policies.py`. If Gemini is unavailable, the bot falls back to the
+deterministic rule engine.
 
----
+## Policies
 
-## Quick start
+The selected insurance type is health insurance. The policy catalog contains:
 
-### 0. Prerequisites
+- Essential Individual
+- Family Floater
+- Comprehensive Health
+- Senior Citizen Health
+
+Recommendation priority:
+
+1. Age 60 or above -> Senior Citizen
+2. Pre-existing condition -> Comprehensive Health
+3. More than one covered member -> Family Floater
+4. High budget -> Comprehensive Health
+5. Otherwise -> Essential Individual
+
+## Setup
+
+Prerequisites:
+
 - Python 3.11+
-- `ffmpeg` on your PATH (for edge-tts MP3 decoding) — bundled in the Docker image
-- A Twilio account + phone number (trial is fine)
-- [ngrok](https://ngrok.com/) to expose your local server to Twilio
-- (Optional but recommended) a free Google **Gemini** API key from https://aistudio.google.com/
-- An NVIDIA GPU is optional; set `WHISPER_DEVICE=cuda` to use it
+- A Twilio account and voice-capable phone number
+- A public HTTPS tunnel such as ngrok or Cloudflare Tunnel
+- Optional: Google Gemini API key
 
-### 1. Install
+Install:
+
 ```bash
-cd health-voice-bot
-python -m venv .venv && . .venv/Scripts/activate      # Windows: .venv\Scripts\activate
+python -m venv .venv
+. .venv/Scripts/activate
 pip install -r requirements.txt
-cp .env.example .env        # then edit .env with your keys
+cp .env.example .env
 ```
 
-### 2. Test the conversation instantly — no phone, no cost
-The simulator runs the full brain (language detection, recommendation, transcript) from your
-keyboard. Type answers in any of the 5 languages (native script or romanized):
-```bash
-python simulator.py                 # or: python simulator.py --lang hi
-```
-A transcript is written to `sessions/`. This works with `BRAIN=rule` (no key) out of the box.
+Edit `.env` with your Twilio credentials, Twilio number, Gemini key if used, and
+public tunnel URL.
 
-### 3. Run the unit tests
+## Local Tests
+
 ```bash
-pytest -q
+python -m pytest -q
 ```
 
-### 4. Take a real phone call (Pipecat + Twilio)
+Run the offline simulator:
+
 ```bash
-# Terminal 1 — start the server
+python simulator.py
+python simulator.py --lang hi
+```
+
+The simulator writes a transcript to `sessions/`.
+
+## Phone Demo
+
+Start the server:
+
+```bash
 uvicorn app.main:app --host 0.0.0.0 --port 8080
-
-# Terminal 2 — expose it
-ngrok http 8080
-# copy the https URL, e.g. https://abcd-1234.ngrok-free.app
 ```
-- Put that URL in `.env` as `PUBLIC_BASE_URL` and restart the server (it builds the `wss://` URL from it).
-- In the **Twilio Console → Phone Numbers → your number → Voice → "A call comes in"**, set:
-  **Webhook**, `POST`, `https://<your-ngrok>/voice`.
-- **Call +18604671351** and start talking — try switching languages mid-call. The bot follows.
-- After the call, find the transcript + recommendation in `sessions/`.
 
-### 5. Docker
+Expose it:
+
 ```bash
-docker compose up --build       # reads .env, exposes :8080, persists ./sessions
-# then run ngrok against :8080 and set the Twilio webhook as above
+ngrok http 8080
 ```
 
----
+Set `PUBLIC_BASE_URL` in `.env` to the HTTPS tunnel URL and restart the server.
 
-## Project layout
-```
-app/
-  core/        brain: policies, recommend, dialog, gemini_brain, language, parsing, i18n, session
-  voice/       Pipecat: whisper_stt, edge_tts, dialog_processor, pipeline
-  main.py      FastAPI: /voice (TwiML <Connect><Stream>) + /ws (Media Streams)
-  fallback.py  optional Twilio <Gather>/<Say> webhook reusing the same brain
-  config.py    env-driven settings
-simulator.py   CLI to exercise the whole brain offline
-tests/         pytest: language, recommend, dialog
+In Twilio Console, set the phone number Voice webhook:
+
+```text
+Webhook: POST https://<public-host>/voice
 ```
 
----
+For Twilio trial accounts, the caller's phone number must be verified in Twilio
+before inbound test calls are accepted.
 
-## Example transcript output (`sessions/*.txt`)
-```
-Caller details:
-  - name: Ravi
-  - age: 35
-  - family_size: 4
-  - conditions: []
-Languages : English, Hindi
-Final recommendation:
-  Plan : family_floater   Cover: ₹10 Lakh   Premium: ₹1,200/month
-  आपकी जानकारी के आधार पर — आप कई परिवार के सदस्यों का बीमा चाहते हैं — मैं आपको हमारी
-  फैमिली फ्लोटर योजना की सलाह देती हूँ, जो लगभग ₹1,200/month में ₹10 Lakh का कवर देती है। ...
+## Docker
+
+```bash
+docker compose up --build
 ```
 
----
+The container exposes port `8080` and persists `sessions/` on the host.
 
-## Security
-- **The Twilio Auth Token was shared in plaintext during this task — rotate it in the Twilio
-  Console after the demo.** Real secrets go only in `.env` (gitignored); `.env.example` holds
-  placeholders. Never commit `.env`.
+## Project Layout
 
-## Known limitations
-- The Pipecat voice pipeline targets **pipecat-ai==0.0.53**; other versions may need minor
-  import tweaks. The CLI simulator and the brain/tests are the verified, env-independent path.
-- Local Whisper accuracy/latency depend on `WHISPER_MODEL` and whether you use a GPU.
-- edge-tts requires internet access (it uses Microsoft's public neural voices; no key).
-- The flow is a guided health-insurance intake, not open-ended chat.
+```text
+app/main.py                  FastAPI /voice and /ws endpoints
+app/config.py                Environment-driven settings
+app/core/policies.py         Static health policy catalog
+app/core/recommend.py        Deterministic recommendation rules
+app/core/dialog.py           Rule-based dialog engine and brain selector
+app/core/gemini_brain.py     Optional Gemini dialog engine
+app/core/language.py         Text language detection fallback
+app/core/parsing.py          Rule-engine answer parsing
+app/core/session.py          Transcript and recommendation persistence
+app/voice/pipeline.py        Pipecat pipeline assembly
+app/voice/whisper_stt.py     Whisper STT with language detection
+app/voice/edge_tts.py        edge-tts output for Twilio audio
+app/voice/dialog_processor.py Pipecat dialog frame processor
+simulator.py                 Offline conversation simulator
+tests/                       Unit and integration-style tests
+```
+
+## Security Notes
+
+- Do not commit `.env`.
+- `.env.example` contains placeholders only.
+- Rotate demo credentials after submission if they were shared outside the repo.
+- Session transcripts are ignored by git except for `sessions/.gitkeep`.
+
+## Limitations
+
+- The primary phone path targets `pipecat-ai==0.0.53`.
+- edge-tts requires internet access.
+- Whisper accuracy and latency depend on model size and CPU/GPU settings.
+- This is a guided health-insurance intake, not a general chatbot.

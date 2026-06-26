@@ -1,13 +1,4 @@
-"""Assemble the Pipecat pipeline for one Twilio Media Streams call.
-
-    Twilio  <->  transport.input()
-                     -> WhisperSTT (faster-whisper, auto language detect)
-                     -> DialogProcessor (Gemini brain / rule fallback)
-                     -> EdgeTTS (edge-tts neural voice per language)
-                 transport.output()  <->  Twilio
-
-Targets pipecat-ai==0.0.53.
-"""
+"""Pipecat pipeline for one Twilio Media Streams call."""
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.pipeline.pipeline import Pipeline

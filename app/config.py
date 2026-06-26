@@ -13,12 +13,12 @@ def _get(name, default=None):
     return os.environ.get(name, default)
 
 
-# Twilio (the only credentials the company provided)
+# Twilio
 TWILIO_ACCOUNT_SID = _get("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN = _get("TWILIO_AUTH_TOKEN")
-TWILIO_PHONE_NUMBER = _get("TWILIO_PHONE_NUMBER", "+18604671351")
+TWILIO_PHONE_NUMBER = _get("TWILIO_PHONE_NUMBER", "")
 
-# Public URL of this server (ngrok), used to build the <Stream> websocket URL.
+# Public URL of this server, used to build the <Stream> websocket URL.
 PUBLIC_BASE_URL = _get("PUBLIC_BASE_URL", "")
 
 # Conversation defaults
