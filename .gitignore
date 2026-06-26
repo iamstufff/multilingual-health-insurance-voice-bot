@@ -1,0 +1,24 @@
+# Secrets
+.env
+
+# Session transcripts (keep the folder, not the calls)
+sessions/*
+!sessions/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Models / caches
+*.bin
+.cache/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
